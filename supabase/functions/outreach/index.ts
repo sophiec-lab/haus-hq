@@ -2,6 +2,8 @@
 // POST { action: "visual.save", token, id, url }   called from the database (pg_net) by the outreach job
 // POST { action: "send", id, email, subject, body, visual?, test? } called from HAUS HQ by either director (Supabase session JWT)
 // POST { action: "reply.send", id, body } called from HAUS HQ by either director: replies in the prospect's latest email thread
+// POST { action: "signature.check", token } read-only: shows the signature that will go on every email
+// Every email carries Sophie C's HAUS signature, read live from her Gmail settings.
 // Either director (Sophie C or Sophie W) can press Send. Emails always go from Sophie C's inbox so threads,
 // follow-ups and the daily reply check stay in one place. Every real send copies in Sophie W.
 // A test goes only to the director who pressed it. It never sends anything on its own.
@@ -101,6 +103,29 @@ function htmlBody(text: string, cid: string | null, caption: string) {
 }
 const lines76 = (s: string) => (s.match(/.{1,76}/g) ?? []).join("\r\n");
 
+/* ---------- the HAUS email signature ----------
+   Pulled live from the sending mailbox's own Gmail signature, so a change made in Gmail
+   shows up here too. If Gmail can't be read, Sophie C's HAUS signature image is the fallback. */
+const SIG_FALLBACK = '<img src="https://ci3.googleusercontent.com/mail-sig/AIorK4zThUNkiC_Q1MbFRqYx_jtnNcQMu3w9VW6lQbCEAOQg6w0-wzL0_saCpvho8MYXWSmtAxwaPeG-wxyK" width="420" height="203" alt="HAUS Events">';
+let sigCache: { html: string; text: string; source: string; at: number } | null = null;
+async function signature(tok: string) {
+  if (sigCache && Date.now() - sigCache.at < 10 * 60_000) return sigCache;
+  let html = "", name = "Sophie Carter", source = "gmail";
+  try {
+    const s = await gapi(`https://gmail.googleapis.com/gmail/v1/users/me/settings/sendAs/${encodeURIComponent(OWNER)}`, tok);
+    html = String(s.signature ?? "").trim();
+    if (s.displayName) name = String(s.displayName);
+  } catch { /* fall back below */ }
+  if (!html) { html = SIG_FALLBACK; source = "fallback"; }
+  const words = html.replace(/<br\s*\/?>|<\/(p|div|tr)>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/[ \t]+/g, " ").replace(/\n\s*\n+/g, "\n").trim();
+  const text = words || `${name}\nHAUS Events`;
+  sigCache = { html, text, source, at: Date.now() };
+  return sigCache;
+}
+const withSigHtml = (bodyHtml: string, sig: { html: string }) =>
+  bodyHtml.replace(/<\/div>$/, `<div class="gmail_signature" style="margin-top:6px">${sig.html}</div></div>`);
+const withSigText = (body: string, sig: { text: string }) => `${body}\n\n--\n${sig.text}`;
+
 // Returns the signed-in director's email (Sophie C or Sophie W), or null for anyone else.
 async function director(req: Request): Promise<string | null> {
   const auth = req.headers.get("authorization") ?? "";
@@ -132,6 +157,7 @@ async function send(req: Request, p: any) {
   }
 
   const tok = await gtoken();
+  const sig = await signature(tok);
   let threadId: string | undefined, inReplyTo = "", references = "";
   if (!test && o.draft_kind === "followup" && o.gmail_thread && !/^https?:/.test(o.gmail_thread)) {
     try {
@@ -148,8 +174,8 @@ async function send(req: Request, p: any) {
   const head = [`To: ${to}`, test ? "" : `Cc: ${CC}`, `Subject: ${encHeader(test ? "[TEST] " + subject : subject)}`, inReplyTo ? `In-Reply-To: ${inReplyTo}` : "", references ? `References: ${references}` : "", "MIME-Version: 1.0"].filter(Boolean);
   const altPart = [
     `Content-Type: multipart/alternative; boundary="${alt}"`, "",
-    `--${alt}`, 'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", lines76(b64(new TextEncoder().encode(body + (img ? "\n\n[Stand concept image attached]" : "")))),
-    `--${alt}`, 'Content-Type: text/html; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", lines76(b64(new TextEncoder().encode(htmlBody(body, cid, o.visual_caption ?? "")))),
+    `--${alt}`, 'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", lines76(b64(new TextEncoder().encode(withSigText(body + (img ? "\n\n[Stand concept image attached]" : ""), sig)))),
+    `--${alt}`, 'Content-Type: text/html; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", lines76(b64(new TextEncoder().encode(withSigHtml(htmlBody(body, cid, o.visual_caption ?? ""), sig)))),
     `--${alt}--`, "",
   ];
   let mime: string[];
@@ -179,6 +205,7 @@ async function replySend(req: Request, p: any) {
   if (/[–—]/.test(body)) return json({ error: "there is a dash in the reply; swap it for a comma or full stop" }, 400);
 
   const tok = await gtoken();
+  const sig = await signature(tok);
   // newest thread with them: their latest message, else the stored thread
   let threadId = "", subject = String(o.subject ?? "Following up"), inReplyTo = "", references = "";
   const q = encodeURIComponent(`from:${to} newer_than:90d`);
@@ -197,8 +224,8 @@ async function replySend(req: Request, p: any) {
   const alt = `alt_${crypto.randomUUID().replace(/-/g, "")}`;
   const mime = [`To: ${to}`, `Cc: ${CC}`, `Subject: ${encHeader(subject)}`, inReplyTo ? `In-Reply-To: ${inReplyTo}` : "", references ? `References: ${references}` : "", "MIME-Version: 1.0",
     `Content-Type: multipart/alternative; boundary="${alt}"`, "",
-    `--${alt}`, 'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", lines76(b64(new TextEncoder().encode(body))),
-    `--${alt}`, 'Content-Type: text/html; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", lines76(b64(new TextEncoder().encode(htmlBody(body, null, "")))),
+    `--${alt}`, 'Content-Type: text/plain; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", lines76(b64(new TextEncoder().encode(withSigText(body, sig)))),
+    `--${alt}`, 'Content-Type: text/html; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", lines76(b64(new TextEncoder().encode(withSigHtml(htmlBody(body, null, ""), sig)))),
     `--${alt}--`, ""].filter((x, i) => x !== "" || i > 5);
   const sent = await gapi("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", tok, { method: "POST", body: JSON.stringify({ raw: b64url(new TextEncoder().encode(mime.join("\r\n"))), threadId: threadId || undefined }) });
   return json({ ok: true, messageId: sent.id, threadId: sent.threadId, subject, cc: CC, sentBy: who });
@@ -210,6 +237,12 @@ Deno.serve(async (req) => {
   let p: any; try { p = await req.json(); } catch { return json({ error: "bad json" }, 400); }
   try {
     if (p.action === "visual.save") return await visualSave(p);
+    if (p.action === "signature.check") {
+      const ok = p.token ? await rest(`rpc/haus_outreach_token_ok`, { method: "POST", body: JSON.stringify({ p_token: String(p.token) }) }) : false;
+      if (ok !== true) return json({ error: "not allowed" }, 403);
+      const s = await signature(await gtoken());
+      return json({ ok: true, source: s.source, html: s.html, text: s.text });
+    }
     if (p.action === "send") return await send(req, p);
     if (p.action === "reply.send") return await replySend(req, p);
     return json({ error: "unknown action" }, 400);
