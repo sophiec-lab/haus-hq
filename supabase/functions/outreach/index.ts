@@ -1,11 +1,14 @@
 // HAUS HQ outreach: stores concept visuals and sends outreach emails from Sophie C's inbox.
 // POST { action: "visual.save", token, id, url }   called from the database (pg_net) by the outreach job
-// POST { action: "send", id, email, subject, body, visual?, test? } called from HAUS HQ by Sophie C (Supabase session JWT)
-// POST { action: "reply.send", id, body } called from HAUS HQ by Sophie C: replies in the prospect's latest email thread
-// Every real send copies in Sophie W. A test goes to Sophie C only. It never sends anything on its own.
+// POST { action: "send", id, email, subject, body, visual?, test? } called from HAUS HQ by either director (Supabase session JWT)
+// POST { action: "reply.send", id, body } called from HAUS HQ by either director: replies in the prospect's latest email thread
+// Either director (Sophie C or Sophie W) can press Send. Emails always go from Sophie C's inbox so threads,
+// follow-ups and the daily reply check stay in one place. Every real send copies in Sophie W.
+// A test goes only to the director who pressed it. It never sends anything on its own.
 
 const OWNER = Deno.env.get("OWNER_EMAIL") ?? "sophie.c@haus-events.co.uk";
 const CC = "sophie.w@haus-events.co.uk";
+const DIRECTORS = [OWNER, CC].map((e) => e.toLowerCase());
 const SB_URL = Deno.env.get("SUPABASE_URL")!;
 const SB_SERVICE = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const SA_JSON = Deno.env.get("GOOGLE_SA_JSON") ?? "";
@@ -98,21 +101,23 @@ function htmlBody(text: string, cid: string | null, caption: string) {
 }
 const lines76 = (s: string) => (s.match(/.{1,76}/g) ?? []).join("\r\n");
 
-async function ownerOnly(req: Request) {
+// Returns the signed-in director's email (Sophie C or Sophie W), or null for anyone else.
+async function director(req: Request): Promise<string | null> {
   const auth = req.headers.get("authorization") ?? "";
   const u = await fetch(`${SB_URL}/auth/v1/user`, { headers: { Authorization: auth, apikey: SB_SERVICE } });
-  const email = u.ok ? (await u.json())?.email : null;
-  return !!email && String(email).toLowerCase() === OWNER.toLowerCase();
+  const email = u.ok ? String((await u.json())?.email ?? "").toLowerCase() : "";
+  return email && DIRECTORS.includes(email) ? email : null;
 }
 
 /* ---------- send ---------- */
 async function send(req: Request, p: any) {
-  if (!(await ownerOnly(req))) return json({ error: "only Sophie C can send outreach (it goes from her inbox)" }, 403);
+  const who = await director(req);
+  if (!who) return json({ error: "only the HAUS directors can send outreach" }, 403);
   if (!SA_JSON) return json({ error: "Google is not configured" }, 500);
   const o = await getRow(String(p.id ?? ""));
   if (!o || !o.draft_kind) return json({ error: "nothing waiting to send for this prospect" }, 400);
   const test = p.test === true;
-  const to = test ? OWNER : String(p.email ?? o.email ?? "").trim();
+  const to = test ? who : String(p.email ?? o.email ?? "").trim();
   if (!/^[^@\s,]+@[^@\s,]+\.[^@\s,]+$/.test(to)) return json({ error: "check the email address" }, 400);
   const subject = String(p.subject ?? o.draft_subject ?? "");
   const body = String(p.body ?? o.draft_body ?? "");
@@ -157,12 +162,13 @@ async function send(req: Request, p: any) {
     mime = head.concat(altPart);
   }
   const sent = await gapi("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", tok, { method: "POST", body: JSON.stringify({ raw: b64url(new TextEncoder().encode(mime.join("\r\n"))), threadId }) });
-  return json({ ok: true, test, messageId: sent.id, threadId: sent.threadId, visual: !!img, cc: test ? null : CC });
+  return json({ ok: true, test, messageId: sent.id, threadId: sent.threadId, visual: !!img, cc: test ? null : CC, sentBy: who });
 }
 
 /* ---------- reply.send: answer the prospect inside their latest email thread ---------- */
 async function replySend(req: Request, p: any) {
-  if (!(await ownerOnly(req))) return json({ error: "only Sophie C can send replies (they go from her inbox)" }, 403);
+  const who = await director(req);
+  if (!who) return json({ error: "only the HAUS directors can send replies" }, 403);
   if (!SA_JSON) return json({ error: "Google is not configured" }, 500);
   const o = await getRow(String(p.id ?? ""));
   if (!o) return json({ error: "prospect not found" }, 404);
@@ -195,7 +201,7 @@ async function replySend(req: Request, p: any) {
     `--${alt}`, 'Content-Type: text/html; charset="UTF-8"', "Content-Transfer-Encoding: base64", "", lines76(b64(new TextEncoder().encode(htmlBody(body, null, "")))),
     `--${alt}--`, ""].filter((x, i) => x !== "" || i > 5);
   const sent = await gapi("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", tok, { method: "POST", body: JSON.stringify({ raw: b64url(new TextEncoder().encode(mime.join("\r\n"))), threadId: threadId || undefined }) });
-  return json({ ok: true, messageId: sent.id, threadId: sent.threadId, subject, cc: CC });
+  return json({ ok: true, messageId: sent.id, threadId: sent.threadId, subject, cc: CC, sentBy: who });
 }
 
 Deno.serve(async (req) => {

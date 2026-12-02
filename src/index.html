@@ -1156,9 +1156,9 @@ function orReplyCard(o){
   if(!conv.length&&o.reply_text) conv.push({from:"them",by:o.person,channel:ch,at:o.replied_at,text:o.reply_text});
   const when=x=>x?new Date(x).toLocaleString("en-GB",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"}):"";
   const thread=o.gmail_thread&&/^https?:/.test(o.gmail_thread)?o.gmail_thread:"";
-  const canSend=poCanSend();
+  const canSend=orCanSend();
   const btns=ch==="email"
-    ?(canSend?`<button class="btn primary" data-act="orr-send" data-id="${o.id}">Send reply</button>`:`<span class="tiny">Sends from Sophie C's inbox, so Sophie C presses Send.</span>`)
+    ?(canSend?`<button class="btn primary" data-act="orr-send" data-id="${o.id}">Send reply</button>`:`<span class="tiny">Only the directors can send outreach.</span>`)
     :`<button class="btn primary" data-act="orr-copy" data-id="${o.id}">Copy and open ${OR_CH[ch]}</button><button class="btn" data-act="orr-done" data-id="${o.id}">Mark as sent</button>`;
   return `<div class="ob-card" id="orr-${o.id}">
     <div class="ob-head"><span class="chip good">${esc(OR_CH[ch]||ch)} reply</span><b>${esc(o.company)}</b><span class="small">${esc([o.person,o.role].filter(Boolean).join(", "))}</span>${thread?`<a class="tiny" href="${esc(thread)}" target="_blank" rel="noopener">open thread</a>`:""}</div>
@@ -1197,7 +1197,7 @@ async function orReplySend(id,b){
 function orCard(o){
   const fu=o.draft_kind==="followup";
   const ev=(o.evidence||[]).filter(e=>e&&e.url).map((e,i)=>`<a href="${esc(e.url)}" target="_blank" rel="noopener" title="${esc(e.fact||"")}">source ${i+1}</a>`).join(" · ");
-  const canSend=poCanSend();
+  const canSend=orCanSend();
   return `<div class="ob-card" id="or-${o.id}">
     <div class="ob-head"><span class="chip ${fu?"warn":"acc"}">${fu?"Follow-up":OR_SEG[o.segment]||"Outreach"}</span><b>${esc(o.company)}</b><span class="small">${esc([o.person,o.role].filter(Boolean).join(", "))}</span>${o.warm?`<span class="chip good">knows you</span>`:""}<span class="tiny faint">drafted ${o.draft_at?d(String(o.draft_at).slice(0,10)):""}</span></div>
     ${o.hook?`<div class="small muted" style="margin:6px 0 8px">${esc(o.hook)}</div>`:""}
@@ -1209,7 +1209,7 @@ function orCard(o){
     <label class="ob-f"><span>Subject</span><input data-or="subject" value="${esc(o.draft_subject||"")}"></label>
     <textarea class="ob-body" data-or="body" rows="14" aria-label="Message">${esc(o.draft_body||"")}</textarea>
     <div class="ob-attach">${o.draft_reason?`<b>Check:</b> ${esc(o.draft_reason)} `:""}${o.email_source&&/^https?:/.test(o.email_source)?`<a href="${esc(o.email_source)}" target="_blank" rel="noopener">where the address came from</a>`:""}${ev?" · "+ev:""}</div>
-    <div class="ob-actions">${canSend?`<button class="btn primary" data-act="or-send" data-id="${o.id}">Send</button>`:`<span class="tiny">Sends from Sophie C's inbox, so Sophie C presses Send.</span>`}${canSend?`<button class="btn" data-act="or-test" data-id="${o.id}">Send a test to me</button>`:""}<button class="btn" data-act="or-save" data-id="${o.id}">Save edits</button><button class="btn" data-act="or-skip" data-id="${o.id}">Skip</button></div>
+    <div class="ob-actions">${canSend?`<button class="btn primary" data-act="or-send" data-id="${o.id}">Send</button>`:`<span class="tiny">Only the directors can send outreach.</span>`}${canSend?`<button class="btn" data-act="or-test" data-id="${o.id}">Send a test to me</button>`:""}<button class="btn" data-act="or-save" data-id="${o.id}">Save edits</button><button class="btn" data-act="or-skip" data-id="${o.id}">Skip</button></div>
   </div>`;
 }
 function orVals(id){ const c=el("or-"+id); const g=f=>(c.querySelector('[data-or="'+f+'"]')||{}).value||""; return {email:g("email").trim(),subject:g("subject"),body:g("body")}; }
@@ -3963,6 +3963,8 @@ async function poShrink(f){
 const PO_SLACK="https://hausevents.slack.com";
 /* Sophie's own backend ("desk") posts to Slack as her. Only her account can use it. */
 function poCanSend(){ return String(ME&&ME.email||"").toLowerCase()==="sophie.c@haus-events.co.uk"; }
+/* Outreach emails and replies: either director can press Send. They still go from Sophie C's inbox (the outreach function), with Sophie W copied. */
+function orCanSend(){ return ["sophie.c@haus-events.co.uk","sophie.w@haus-events.co.uk"].includes(String(ME&&ME.email||"").toLowerCase()); }
 function poSlackId(name){ const pp=poPerson(name); return pp&&/^U[A-Z0-9]{6,}$/.test(pp.slack_handle||"")?pp.slack_handle:null; }
 let PO_SLACK_CONFIRM=null;
 async function poSlackSend(id,b){
